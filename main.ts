@@ -1400,19 +1400,19 @@ const FS = await import('node:fs');
 const PATH = await import('node:path');
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const MOVES = ['U','U2',"U'",'R','R2',"R'",'F','F2',"F'",'D','D2',"D'",'L','L2',"L'",'B','B2',"B'"];
 for (const id of FS.readdirSync(I).sort()) {
-  const cube = FS.readFileSync(PATH.join(I, id, 'cube.txt'), 'utf8').trim();
+  const start = FS.readFileSync(PATH.join(I, id, 'cube.txt'), 'utf8').trim();
   let best = null;
-  const attempt = (probe, first, last) => {
+  const take = (moves) => { if (moves.length && (!best || moves.length < best.length)) best = moves; };
+  const attempt = (cube, probe, first, last) => {
     const S = new Search();
     const sol = S.solution(cube, 24, 1e7, probe, 0, first, last);
-    const moves = (sol ?? '').trim().split(/\s+/).filter(Boolean);
-    if (moves.length && (!best || moves.length < best.length)) best = moves;
+    take((sol ?? '').trim().split(/\s+/).filter(Boolean));
   };
-  attempt(10000, 0, 1);
-  attempt(10000, 1, 2);
-  if (best.length > 16) attempt(20000, 1, 0);
-  if (best.length > 17) attempt(30000, 2, 0);
+  attempt(start, 10000, 0, 1);
+  attempt(start, 10000, 1, 2);
+  if (best.length > 17) { attempt(start, 20000, 1, 0); attempt(start, 20000, 2, 0); }
   FS.mkdirSync(PATH.join(O, id), { recursive: true });
   FS.writeFileSync(PATH.join(O, id, 'solution.txt'), (best ?? []).join(' ') + '\n');
 }
