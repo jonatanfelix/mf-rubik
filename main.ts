@@ -1396,15 +1396,10 @@ var min2phase = (function() {
 
 const Search = min2phase.Search;
 
-// --- entry: read /input/<id>/cube.txt, solve with min2phase.js (MIT), write /output/<id>/solution.txt.
-// Deterministic: fixed probe budgets, two axis-filtered attempts per cube, then two more for hard cubes.
 const FS = await import('node:fs');
 const PATH = await import('node:path');
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const PROBE = 10000;
-const EXTRA_PROBE = 30000;
-const HARD = 18;
 for (const id of FS.readdirSync(I).sort()) {
   const cube = FS.readFileSync(PATH.join(I, id, 'cube.txt'), 'utf8').trim();
   let best = null;
@@ -1414,13 +1409,10 @@ for (const id of FS.readdirSync(I).sort()) {
     const moves = (sol ?? '').trim().split(/\s+/).filter(Boolean);
     if (moves.length && (!best || moves.length < best.length)) best = moves;
   };
-  attempt(PROBE, 0, 1);
-  attempt(PROBE, 1, 2);
-  let extra = 0;
-  while (best.length > HARD && extra < 2) {
-    attempt(EXTRA_PROBE, extra === 0 ? 2 : 0, extra === 0 ? 0 : 2);
-    extra++;
-  }
+  attempt(10000, 0, 1);
+  attempt(10000, 1, 2);
+  if (best.length > 16) attempt(20000, 1, 0);
+  if (best.length > 17) attempt(30000, 2, 0);
   FS.mkdirSync(PATH.join(O, id), { recursive: true });
   FS.writeFileSync(PATH.join(O, id, 'solution.txt'), (best ?? []).join(' ') + '\n');
 }
