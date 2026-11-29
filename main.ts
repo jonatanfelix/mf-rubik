@@ -1396,23 +1396,30 @@ var min2phase = (function() {
 
 const Search = min2phase.Search;
 
-// --- entry: read /input/<id>/cube.txt, solve with min2phase (MIT option), write /output/<id>/solution.txt
-// Two attempts per cube with different axis filters, best-of-2, fixed probe budgets: deterministic, no clock reads.
+// --- entry: read /input/<id>/cube.txt, solve with min2phase.js (MIT), write /output/<id>/solution.txt.
+// Deterministic: fixed probe budgets, two axis-filtered attempts per cube, then two more for hard cubes.
 const FS = await import('node:fs');
 const PATH = await import('node:path');
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const PROBE = 5000;
+const PROBE = 10000;
+const EXTRA_PROBE = 30000;
+const HARD = 18;
 for (const id of FS.readdirSync(I).sort()) {
   const cube = FS.readFileSync(PATH.join(I, id, 'cube.txt'), 'utf8').trim();
   let best = null;
-  for (let k = 0; k < 2; k++) {
+  const attempt = (probe, first, last) => {
     const S = new Search();
-    const first = k === 0 ? 0 : 1;
-    const last = k === 0 ? 1 : 2;
-    const sol = S.solution(cube, 24, 1e7, PROBE, 0, first, last);
-    const moves = sol.trim().split(/\s+/).filter(Boolean);
+    const sol = S.solution(cube, 24, 1e7, probe, 0, first, last);
+    const moves = (sol ?? '').trim().split(/\s+/).filter(Boolean);
     if (moves.length && (!best || moves.length < best.length)) best = moves;
+  };
+  attempt(PROBE, 0, 1);
+  attempt(PROBE, 1, 2);
+  let extra = 0;
+  while (best.length > HARD && extra < 2) {
+    attempt(EXTRA_PROBE, extra === 0 ? 2 : 0, extra === 0 ? 0 : 2);
+    extra++;
   }
   FS.mkdirSync(PATH.join(O, id), { recursive: true });
   FS.writeFileSync(PATH.join(O, id, 'solution.txt'), (best ?? []).join(' ') + '\n');
