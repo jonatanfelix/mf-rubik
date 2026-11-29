@@ -1,9 +1,7 @@
-// Rubik's Cube solver: Kociemba's two-phase algorithm with every table built at run time. Each of the three
-// conjugate G1 families (U/D, R/L or F/B as the quarter-turn axis) gets one phase-1 walk that splits at the first
-// G1 entry on every path and shortens the best total in flight; each is also searched from the far end, so a
-// solution whose G1 halves meet the other way round is found too. A solution found in one family tightens the
-// bound every later search runs under. Every step is a fixed node budget, never the clock, so two runs write the
-// same bytes.
+// Rubik's Cube solver: Kociemba's two-phase algorithm with every table built at run time. It first finds a
+// short solution, then walks the total length down, keeping the shortest found, and also searches the
+// inverse cube (a split on either end catches a solution two-phase would otherwise miss). Every step is a
+// fixed node budget, never the clock, so two runs write the same bytes.
 //
 // Faces U R F D L B, Kociemba corner/edge order, half-turn metric. The cube model (the 54-facelet string
 // and the six face turns) is the one the kit's checker replays.
@@ -441,12 +439,11 @@ export function initTables() {
 // ------------------------------------------------------------------ search
 
 const PATH = new Uint8Array(64);
-const BEST = new Uint8Array(64);
-let NODES = 0, NODE_LIMIT = 0, ABORTED = false, BEST_LEN = 64, SOL_LEN = 0;
-let D1_MAX = 0, INIT_TW = 0, INIT_FL = 0, INIT_SL = 0;
+let NODES = 0, NODE_LIMIT = 0, ABORTED = false, FOUND = false, SOL_LEN = 0, TARGET = 0, D1_LIMIT = 0, GREEDY = false;
+let INIT_TW = 0, INIT_FL = 0, INIT_SL = 0;
 let CUBE_CP, CUBE_CO, CUBE_EP, CUBE_EO;
 
-/** Phase-2 coordinates of the state after PATH[0..depth-1]. */
+/** Phase-2 coordinates of the state after PATH[0..depth-1], into the scratch arrays. */
 const g1Cp = new Uint8Array(8), g1Co = new Uint8Array(8), g1Ep = new Uint8Array(12), g1Eo = new Uint8Array(12);
 const g1TmpCp = new Uint8Array(8), g1TmpCo = new Uint8Array(8), g1TmpEp = new Uint8Array(12), g1TmpEo = new Uint8Array(12);
 
@@ -496,14 +493,12 @@ function coordsAt(depth) {
   G1_CP = cpIdx; G1_EP = epIdx; G1_SL = slIdx;
 }
 
-/** A phase-2 solution within `togo` more moves: PATH[depth..] is its tail, SOL_LEN its end. */
 function dfs2(depth, togo, cp, ep, sl, last) {
   if (++NODES > NODE_LIMIT) { ABORTED = true; return false; }
   if (cp === 0 && ep === 0 && sl === 0) { SOL_LEN = depth; return true; }
   if (togo === 0) return false;
-  const h = cpSl[cp * 24 + sl];
-  const h2 = epSl[ep * 24 + sl];
-  if ((h > h2 ? h : h2) > togo) return false;
+  const h = Math.max(cpSl[cp * 24 + sl], epSl[ep * 24 + sl]);
+  if (h > togo) return false;
   const next = NEXT2[last];
   for (let k = 0; k < next.length; k++) {
     const m = next[k];
@@ -514,48 +509,42 @@ function dfs2(depth, togo, cp, ep, sl, last) {
   return false;
 }
 
-/** The shortest phase 2 from this G1 state (iterative deepening); a hit becomes the new best. */
-function phase2(depth, cp, ep, sl, last, h2, togo) {
-  for (let t = h2; t <= togo; t++) {
-    if (dfs2(depth, t, cp, ep, sl, last)) {
-      for (let i = 0; i < SOL_LEN; i++) BEST[i] = PATH[i];
-      BEST_LEN = SOL_LEN;
-      return;
-    }
-    if (ABORTED) return;
-  }
-}
-
-/** One pass over phase 1, split at the first G1 entry on each path; shortens BEST in flight. */
 function dfs1(depth, tw, fl, sl, last) {
   if (++NODES > NODE_LIMIT) { ABORTED = true; return; }
   if (tw === 0 && fl === 0 && sl === 0) {
-    if (depth > BEST_LEN - 1) return;
+    if (depth !== D1_LIMIT) return;
     coordsAt(depth);
-    const h2 = cpSl[G1_CP * 24 + G1_SL];
-    const h3 = epSl[G1_EP * 24 + G1_SL];
-    const h = h2 > h3 ? h2 : h3;
-    const togo = BEST_LEN - 1 - depth;
-    if (h <= togo) phase2(depth, G1_CP, G1_EP, G1_SL, last, h, togo);
+    const h2 = Math.max(cpSl[G1_CP * 24 + G1_SL], epSl[G1_EP * 24 + G1_SL]);
+    if (GREEDY) {
+      for (let d2 = h2; depth + d2 <= 30; d2++) {
+        if (dfs2(depth, d2, G1_CP, G1_EP, G1_SL, last)) { FOUND = true; return; }
+        if (ABORTED) return;
+      }
+      return;
+    }
+    if (depth + h2 > TARGET) return;
+    if (dfs2(depth, TARGET - depth, G1_CP, G1_EP, G1_SL, last)) FOUND = true;
     return;
   }
-  if (depth === D1_MAX) return;
+  if (depth === D1_LIMIT) return;
   let h = twFl[tw * 2048 + fl];
   const v2 = twSl[tw * N_SLICE1 + sl];
   if (v2 > h) h = v2;
   const v3 = flSl[fl * N_SLICE1 + sl];
   if (v3 > h) h = v3;
-  if (depth + h > D1_MAX) return;
+  if (depth + h > D1_LIMIT) return;
   const next = NEXT1[last];
   for (let k = 0; k < next.length; k++) {
     const m = next[k];
     PATH[depth] = m;
     dfs1(depth + 1, twMove[tw * 18 + m], flMove[fl * 18 + m], slMove[sl * 18 + m], (m / 3) | 0);
-    if (ABORTED) return;
+    if (FOUND || ABORTED) return;
   }
 }
 
 // ------------------------------------------------------------------ per-cube driver
+
+let H1 = 0;
 
 function setup(cube) {
   initTables();
@@ -563,89 +552,31 @@ function setup(cube) {
   INIT_FL = flOf(cube.eo);
   INIT_SL = combOfMask[maskOfEp(cube.ep)];
   CUBE_CP = cube.cp; CUBE_CO = cube.co; CUBE_EP = cube.ep; CUBE_EO = cube.eo;
+  let h = twFl[INIT_TW * 2048 + INIT_FL];
+  let v = twSl[INIT_TW * N_SLICE1 + INIT_SL];
+  if (v > h) h = v;
+  v = flSl[INIT_FL * N_SLICE1 + INIT_SL];
+  if (v > h) h = v;
+  H1 = h;
 }
 
-/** Runs phase 1 to `d1Max` within `limit` nodes, shortening BEST; returns the nodes spent. */
-function pass(limit, d1Max) {
+function searchTarget(T, limit, deep = 12) {
+  TARGET = T;
   NODES = 0;
   NODE_LIMIT = limit;
   ABORTED = false;
-  D1_MAX = d1Max;
-  dfs1(0, INIT_TW, INIT_FL, INIT_SL, 6);
-  return NODES;
-}
-
-const DEFAULT_BUDGET = 100000000;
-
-// ------------------------------------------------------------------ rotations
-
-// The six face normals in U R F D L B order, and where sticker (face, row, col) sits.
-const FACE_NORMAL = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
-const STICKER_POS = [
-  (r, c) => [c - 1, 1, r - 1], (r, c) => [1, 1 - r, 1 - c], (r, c) => [c - 1, 1 - r, 1],
-  (r, c) => [c - 1, -1, 1 - r], (r, c) => [-1, 1 - r, c - 1], (r, c) => [1 - c, 1 - r, -1],
-];
-const rotV = (M, v) => [
-  M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2],
-  M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2],
-  M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2],
-];
-const faceOf = (n) => FACE_NORMAL.findIndex((m) => m[0] === n[0] && m[1] === n[1] && m[2] === n[2]);
-
-/** A cube rotation: the 54-sticker permutation, the color relabel and the face map back. */
-function buildRot(M) {
-  const perm = new Int32Array(54);
-  const label = new Uint8Array(6);
-  const back = new Uint8Array(6);
-  for (let f = 0; f < 6; f++) label[f] = faceOf(rotV(M, FACE_NORMAL[f]));
-  for (let f = 0; f < 6; f++) back[label[f]] = f;
-  for (let f = 0; f < 6; f++) {
-    const g = label[f];
-    const n = FACE_NORMAL[f];
-    const n2 = rotV(M, n);
-    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
-      const p = rotV(M, STICKER_POS[f](r, c));
-      const src = f * 9 + r * 3 + c;
-      for (let r2 = 0; r2 < 3; r2++) for (let c2 = 0; c2 < 3; c2++) {
-        const q = STICKER_POS[g](r2, c2);
-        if (q[0] === p[0] && q[1] === p[1] && q[2] === p[2]) perm[g * 9 + r2 * 3 + c2] = src;
-      }
-    }
-    if (n2[0] !== FACE_NORMAL[g][0] || n2[1] !== FACE_NORMAL[g][1] || n2[2] !== FACE_NORMAL[g][2]) throw new Error('rotation normal');
+  FOUND = false;
+  SOL_LEN = 0;
+  const maxD1 = Math.min(T, deep);
+  for (let d1 = H1; d1 <= maxD1; d1++) {
+    D1_LIMIT = d1;
+    dfs1(0, INIT_TW, INIT_FL, INIT_SL, 6);
+    if (FOUND || ABORTED) break;
   }
-  return { perm, label, back };
-}
-
-// The three G1 conjugate families: the U/D, R/L and F/B axes as the quarter-turn axis. A fourth family needs a
-// combined corner-permutation x edge-permutation phase-2 bound: 40320^2 states, 406 MB nibble-packed, whose BFS is
-// minutes of work at run time, so phase 2 keeps max() of the two 1 MB per-coordinate tables.
-const ROTATIONS = [null,
-  buildRot([[0, 1, 0], [-1, 0, 0], [0, 0, 1]]),
-  buildRot([[1, 0, 0], [0, 0, -1], [0, 1, 0]])];
-
-/** The 54 facelets of a cube state. */
-export function toFacelets(s) {
-  const out = new Array(54);
-  for (let i = 0; i < 6; i++) out[i * 9 + 4] = FACES[i];
-  for (let i = 0; i < 8; i++) for (let k = 0; k < 3; k++) out[CORNER_FACELET[i][(k + s.co[i]) % 3]] = CORNER_COLOR[s.cp[i]][k];
-  for (let i = 0; i < 12; i++) for (let k = 0; k < 2; k++) out[EDGE_FACELET[i][(k + s.eo[i]) % 2]] = EDGE_COLOR[s.ep[i]][k];
-  return out;
-}
-
-const FACE_INDEX = { U: 0, R: 1, F: 2, D: 3, L: 4, B: 5 };
-
-function rotateCube(cube, rot) {
-  const f = toFacelets(cube);
-  const out = new Array(54);
-  for (let i = 0; i < 54; i++) out[i] = FACES[rot.label[FACE_INDEX[f[rot.perm[i]]]]];
-  return parseCube(out.join(''));
-}
-
-/** The moves a rotated cube's solution needs in this one's frame. */
-function backMoves(moves, rot) {
-  const out = new Uint8Array(moves.length);
-  for (let i = 0; i < moves.length; i++) out[i] = rot.back[(moves[i] / 3) | 0] * 3 + (moves[i] % 3);
-  return out;
+  if (!FOUND) return null;
+  const moves = new Uint8Array(SOL_LEN);
+  for (let i = 0; i < SOL_LEN; i++) moves[i] = PATH[i];
+  return moves;
 }
 
 /** The inverse cube: the state whose solution is the reverse inverses of this one's. */
@@ -667,35 +598,80 @@ function inverseMoves(moves) {
   return out;
 }
 
-/** One end of one family: shallow both ways, then as much deep phase-1 as the share allows. */
-function solveFrom(cube, share, bound) {
-  let used = 0;
-  setup(cube);
-  BEST_LEN = bound;
-  used += pass(Math.min(2000000, Math.floor(share / 16)), 10);
-  used += pass(Math.floor((share - used) / 2), 12);
-  if (used < share) used += pass(Math.floor((share - used) / 2), 13);
-  let best = BEST_LEN < bound ? BEST.slice(0, BEST_LEN) : null;
-  // the same from the far end: solutions whose last moves are the G1 half
-  if (used < share) {
-    const inv = invertState(cube);
-    setup(inv);
-    BEST_LEN = best === null ? bound : best.length;
-    used += pass(share - used, 13);
-    if (BEST_LEN < (best === null ? bound : best.length)) best = inverseMoves(BEST.slice(0, BEST_LEN));
-  }
-  return { moves: best, nodes: used };
+function copySolution() {
+  const moves = new Uint8Array(SOL_LEN);
+  for (let i = 0; i < SOL_LEN; i++) moves[i] = PATH[i];
+  return moves;
 }
-export function solveCube(cube, nodeBudget = DEFAULT_BUDGET) {
-  let best = null, bound = 64, used = 0;
-  const share = Math.floor(nodeBudget / ROTATIONS.length);
-  for (const rot of ROTATIONS) {
-    const c = rot === null ? cube : rotateCube(cube, rot);
-    const r = solveFrom(c, share, bound);
-    used += r.nodes;
-    if (r.moves === null) continue;
-    const m = rot === null ? r.moves : backMoves(r.moves, rot);
-    if (best === null || m.length < best.length) { best = m; bound = m.length; }
+
+function greedySolve(limit) {
+  GREEDY = true;
+  NODES = 0;
+  NODE_LIMIT = limit;
+  ABORTED = false;
+  FOUND = false;
+  SOL_LEN = 0;
+  for (let d1 = H1; d1 <= 12; d1++) {
+    D1_LIMIT = d1;
+    dfs1(0, INIT_TW, INIT_FL, INIT_SL, 6);
+    if (FOUND || ABORTED) break;
+  }
+  GREEDY = false;
+  return FOUND ? copySolution() : null;
+}
+
+function searchDir(state, target, limit, deep) {
+  setup(state);
+  return searchTarget(target, limit, deep);
+}
+
+const PER_DIR = 20000000;
+
+export function solveCube(cube, nodeBudget = 35000000) {
+  setup(cube);
+  let used = 0;
+  // a certainly-valid solution first, so no instance is ever left empty
+  let best = greedySolve(Math.max(200000, nodeBudget >> 5));
+  used += NODES;
+  let bestLen = best === null ? 99 : best.length;
+  const inv = invertState(cube);
+
+  // search a target in both directions; `exhausted` means neither direction was cut by the cap
+  const attempt = (target, deep) => {
+    if (used >= nodeBudget) return { moves: null, exhausted: false };
+    let res = searchDir(cube, target, Math.min(PER_DIR, nodeBudget - used), deep);
+    used += NODES;
+    let exhausted = !ABORTED;
+    if (res !== null) return { moves: res, exhausted };
+    if (used >= nodeBudget) return { moves: null, exhausted: false };
+    res = searchDir(inv, target, Math.min(PER_DIR, nodeBudget - used), deep);
+    used += NODES;
+    exhausted = exhausted && !ABORTED;
+    return { moves: res === null ? null : inverseMoves(res), exhausted };
+  };
+
+  const proven = [];
+  // get a solution of at most 20 first (two-phase answers are normally 20-21)
+  for (let target = 20; target < bestLen && target <= 24 && used < nodeBudget; target++) {
+    const a = attempt(target, 12);
+    if (a.moves !== null) { best = a.moves; bestLen = best.length; break; }
+    if (a.exhausted) proven.push(target);
+    if (used >= nodeBudget) break;
+  }
+  // then walk the length down; a target with no solution proves the best is optimal.
+  // a deep phase-1 pass can still improve a target the short-split search ruled out.
+  for (let target = bestLen - 1; target >= 1 && used < nodeBudget; target--) {
+    let a;
+    if (proven.includes(target)) a = attempt(target, 13);
+    else {
+      a = attempt(target, 12);
+      if (a.moves === null && a.exhausted) { proven.push(target); }
+      if (a.moves === null && used < nodeBudget) a = attempt(target, 13);
+    }
+    if (a.moves === null) break;
+    best = a.moves;
+    bestLen = best.length;
+    target = bestLen;
   }
   return { moves: best, nodes: used };
 }
@@ -717,14 +693,3 @@ function main() {
 
 const entry = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (entry) main();
-
-
-
-
-
-
-
-
-
-
-
